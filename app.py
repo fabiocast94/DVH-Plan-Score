@@ -112,9 +112,17 @@ if uploaded_file:
     id_cols = [c for c in df.columns if "id" in c.lower()]
     col_id = id_cols[0] if id_cols else "patientID"
 
-    df["TipoPiano"] = df[col_plan].apply(
-        lambda x: "Nuovo" if "new" in str(x).lower() else "Vecchio"
-    )
+    def classify_plan(x):
+    name = str(x).lower()
+    
+    if "vnc" in name or "new" in name:
+        return "Nuovo"
+    elif "ct" in name or "old" in name:
+        return "Vecchio"
+    else:
+        return "Unknown"
+
+    df["TipoPiano"] = df[col_plan].apply(classify_plan)
 
     # ============================================================
     # RISULTATI METRICHE STRUTTURE
