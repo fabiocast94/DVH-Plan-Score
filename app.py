@@ -21,7 +21,7 @@ METRIC_CRITERIA = {
     "MU":"lower"
 }
 
-EQUIV_THRESHOLD = 0.01  # soglia 1%
+EQUIV_THRESHOLD = 0.01
 
 def better_value(old, new, metric):
     if pd.isna(old) or pd.isna(new):
@@ -78,6 +78,7 @@ def load_any_file(file):
 
 # ======== LETTURA ============
 if uploaded_file:
+
     df = load_any_file(uploaded_file)
     if df is None:
         st.stop()
@@ -104,7 +105,7 @@ if uploaded_file:
     st.write("Strutture trovate:", list(structures.keys()))
 
     # ============================================================
-    # Tipo Piano Nuovo vs Vecchio
+    # COLONNE ID E PLAN
     # ============================================================
     plan_cols = [c for c in df.columns if "plan" in c.lower()]
     col_plan = plan_cols[0] if plan_cols else "planID"
@@ -112,15 +113,18 @@ if uploaded_file:
     id_cols = [c for c in df.columns if "id" in c.lower()]
     col_id = id_cols[0] if id_cols else "patientID"
 
+    # ============================================================
+    # CLASSIFICAZIONE PIANI (CT / VNC / OLD / NEW)
+    # ============================================================
     def classify_plan(x):
-    name = str(x).lower()
-    
-    if "vnc" in name or "new" in name:
-        return "Nuovo"
-    elif "ct" in name or "old" in name:
-        return "Vecchio"
-    else:
-        return "Unknown"
+        name = str(x).lower()
+        
+        if "vnc" in name or "new" in name:
+            return "Nuovo"
+        elif "ct" in name or "old" in name:
+            return "Vecchio"
+        else:
+            return "Unknown"
 
     df["TipoPiano"] = df[col_plan].apply(classify_plan)
 
@@ -128,14 +132,21 @@ if uploaded_file:
     # RISULTATI METRICHE STRUTTURE
     # ============================================================
     results = []
+
     for id_val in df[col_id].unique():
+
         temp = df[df[col_id] == id_val]
+
         for struct, metrics in structures.items():
+
             for met, col in metrics.items():
+
                 v_old = temp[temp["TipoPiano"] == "Vecchio"][col].iloc[0] if not temp[temp["TipoPiano"]=="Vecchio"].empty else np.nan
                 v_new = temp[temp["TipoPiano"] == "Nuovo"][col].iloc[0] if not temp[temp["TipoPiano"]=="Nuovo"].empty else np.nan
+
                 diff_pct = ((v_new - v_old) / v_old * 100) if (v_old and not pd.isna(v_old)) else np.nan
                 winner = better_value(v_old, v_new, met)
+
                 results.append({
                     "ID": id_val,
                     "Struttura": struct,
@@ -150,60 +161,25 @@ if uploaded_file:
     results_df["Struttura_upper"] = results_df["Struttura"].str.upper()
 
     # ============================================================
-    # MU ANALYSIS
-    # ============================================================
-    if has_MU:
-        MU_list = []
-        for id_val in df[col_id].unique():
-            temp = df[df[col_id]==id_val]
-            MU_old = temp[temp["TipoPiano"]=="Vecchio"]["MU"].iloc[0] if not temp[temp["TipoPiano"]=="Vecchio"].empty else np.nan
-            MU_new = temp[temp["TipoPiano"]=="Nuovo"]["MU"].iloc[0] if not temp[temp["TipoPiano"]=="Nuovo"].empty else np.nan
-            diff_pct = ((MU_new - MU_old)/MU_old*100) if (MU_old and not pd.isna(MU_old)) else np.nan
-            winner = better_value(MU_old, MU_new, "MU")
-            MU_list.append({"ID": id_val,"MU Vecchio":MU_old,"MU Nuovo":MU_new,"Δ% MU":diff_pct,"Piano più efficiente (MU)":winner})
-
-        MU_df = pd.DataFrame(MU_list)
-        MU_summary_df = pd.DataFrame({
-            "Valore": ["Media","DevStd"],
-            "MU Vecchio": [MU_df["MU Vecchio"].mean(), MU_df["MU Vecchio"].std()],
-            "MU Nuovo": [MU_df["MU Nuovo"].mean(), MU_df["MU Nuovo"].std()]
-        })
-
-        if "Dose" in df.columns:
-            df["MU_per_Gy"] = df["MU"] / df["Dose"]
-            MU_eff_list = []
-            for id_val in df[col_id].unique():
-                temp = df[df[col_id]=="Vecchio"]
-                eff_old = temp[temp["TipoPiano"]=="Vecchio"]["MU_per_Gy"].iloc[0] if not temp[temp["TipoPiano"]=="Vecchio"].empty else np.nan
-                eff_new = temp[temp["TipoPiano"]=="Nuovo"]["MU_per_Gy"].iloc[0] if not temp[temp["TipoPiano"]=="Nuovo"].empty else np.nan
-                diff_pct = ((eff_new - eff_old)/eff_old*100) if (eff_old and not pd.isna(eff_old)) else np.nan
-                winner = better_value(eff_old, eff_new, "MU")
-                MU_eff_list.append({"ID":id_val,"MU/Gy Vecchio":eff_old,"MU/Gy Nuovo":eff_new,"Δ% MU/Gy":diff_pct,"Piano più efficiente (MU/Gy)":winner})
-            MU_eff_df = pd.DataFrame(MU_eff_list)
-            MU_Gy_summary_df = pd.DataFrame({
-                "Valore":["Media","DevStd"],
-                "MU/Gy Vecchio":[MU_eff_df["MU/Gy Vecchio"].mean(), MU_eff_df["MU/Gy Vecchio"].std()],
-                "MU/Gy Nuovo":[MU_eff_df["MU/Gy Nuovo"].mean(), MU_eff_df["MU/Gy Nuovo"].std()]
-            })
-        else:
-            MU_eff_df = pd.DataFrame()
-            MU_Gy_summary_df = pd.DataFrame()
-
-    # ============================================================
     # SIDEBAR FILTRI
     # ============================================================
     st.sidebar.header("🔍 Filtri")
+
     structs_sel_upper = [s.upper() for s in st.sidebar.multiselect(
         "Seleziona strutture",
         results_df["Struttura"].unique()
     )]
+
     metrics_sel = st.sidebar.multiselect(
         "Seleziona metriche",
         results_df["Metrica"].unique()
     )
+
     results_filtered = results_df.copy()
+
     if structs_sel_upper:
         results_filtered = results_filtered[results_filtered["Struttura_upper"].isin(structs_sel_upper)]
+
     if metrics_sel:
         results_filtered = results_filtered[results_filtered["Metrica"].isin(metrics_sel)]
 
@@ -219,11 +195,10 @@ if uploaded_file:
     st.subheader("🫁 Risultati OAR")
     st.dataframe(OAR_df)
 
-# ============================================================
-# STATISTICHE VALORI ASSOLUTI PTV / OAR
-# ============================================================
+    # ============================================================
+    # STATISTICHE VALORI
+    # ============================================================
     def summary_values(df_group):
-    # Raggruppa per Struttura e Metrica e calcola media e dev std sui valori
         return df_group.groupby(["Struttura", "Metrica"]).agg(
             Media_Vecchio=('Valore Vecchio', 'mean'),
             DevStd_Vecchio=('Valore Vecchio', 'std'),
@@ -244,50 +219,83 @@ if uploaded_file:
     # WILCOXON
     # ============================================================
     wilcox = []
+
     for struct in results_filtered["Struttura"].unique():
         for met in results_filtered["Metrica"].unique():
-            vals = results_filtered[(results_filtered["Struttura"]==struct)&(results_filtered["Metrica"]==met)]
-            if len(vals)<2: continue
+
+            vals = results_filtered[
+                (results_filtered["Struttura"]==struct) &
+                (results_filtered["Metrica"]==met)
+            ]
+
+            if len(vals)<2:
+                continue
+
             try:
                 stat,p = wilcoxon(vals["Valore Vecchio"], vals["Valore Nuovo"])
             except:
                 stat,p = None,None
-            wilcox.append([struct, met, stat, p])
-    wilcox_df = pd.DataFrame(wilcox, columns=["Struttura","Metrica","Statistic","p-value"])
-    wilcox_df["Significativo"] = wilcox_df["p-value"] < 0.05
 
-    if has_MU:
-        try:
-            stat_MU, p_MU = wilcoxon(MU_df["MU Vecchio"], MU_df["MU Nuovo"])
-        except:
-            stat_MU, p_MU = None, None
-        wilcox_df.loc[len(wilcox_df)] = ["GLOBAL","MU",stat_MU,p_MU,p_MU<0.05 if p_MU is not None else False]
+            wilcox.append([struct, met, stat, p])
+
+    wilcox_df = pd.DataFrame(
+        wilcox,
+        columns=["Struttura","Metrica","Statistic","p-value"]
+    )
+
+    wilcox_df["Significativo"] = wilcox_df["p-value"] < 0.05
 
     st.subheader("📊 Risultati Wilcoxon")
     st.dataframe(wilcox_df)
 
     # ============================================================
-    # HEATMAP PER STRUTTURA
+    # HEATMAP
     # ============================================================
     st.subheader("🔥 Heatmap per ogni struttura")
+
     for struct in results_filtered["Struttura"].unique():
-        df_struct = results_filtered[results_filtered["Struttura"]==struct]
-        heatmap_data = df_struct.pivot_table(index="ID", columns="Metrica", values="Δ %")
+
+        df_struct = results_filtered[
+            results_filtered["Struttura"]==struct
+        ]
+
+        heatmap_data = df_struct.pivot_table(
+            index="ID",
+            columns="Metrica",
+            values="Δ %"
+        )
+
         if heatmap_data.empty or heatmap_data.isna().all().all():
-            st.info(f"ℹ️ Nessun dato disponibile per la heatmap della struttura **{struct}**.")
+            st.info(f"Nessun dato per la struttura {struct}")
             continue
-        fig,ax = plt.subplots(figsize=(max(6,len(heatmap_data.columns)*1.5),max(3,len(heatmap_data.index)*1.2)))
-        sns.heatmap(heatmap_data, cmap="coolwarm", center=0, annot=True, fmt=".1f", linewidths=0.5,
-                    cbar_kws={"label":"Δ % (Nuovo vs Vecchio)"})
+
+        fig,ax = plt.subplots(
+            figsize=(max(6,len(heatmap_data.columns)*1.5),
+                     max(3,len(heatmap_data.index)*1.2))
+        )
+
+        sns.heatmap(
+            heatmap_data,
+            cmap="coolwarm",
+            center=0,
+            annot=True,
+            fmt=".1f",
+            linewidths=0.5,
+            cbar_kws={"label":"Δ % (Nuovo vs Vecchio)"}
+        )
+
         plt.xticks(rotation=45, ha='right')
         plt.title(f"Heatmap Δ% – {struct}")
+
         st.pyplot(fig)
-        
+
     # ============================================================
     # DOWNLOAD EXCEL
     # ============================================================
     output = BytesIO()
+
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
+
         PTV_df.to_excel(writer, "PTV", index=False)
         OAR_df.to_excel(writer, "OAR", index=False)
         wilcox_df.to_excel(writer, "Wilcoxon", index=False)
@@ -295,16 +303,11 @@ if uploaded_file:
         PTV_stats.to_excel(writer, "PTV_stats", index=False)
         OAR_stats.to_excel(writer, "OAR_stats", index=False)
 
-        if has_MU:
-            MU_df.to_excel(writer, "MU", index=False)
-            if not MU_eff_df.empty:
-                MU_eff_df.to_excel(writer, "MU_eff", index=False)
-
-        # Fix openpyxl: almeno un foglio visibile
         for ws in writer.book.worksheets:
             ws.sheet_state = "visible"
 
     output.seek(0)
+
     st.download_button(
         "⬇️ Scarica Excel completo",
         output,
@@ -316,8 +319,10 @@ if uploaded_file:
     # RISULTATO FINALE
     # ============================================================
     st.subheader("🏁 RISULTATO FINALE")
+
     summary = results_filtered["Migliore"].value_counts()
     st.write(summary)
+
     if summary.get("Nuovo",0) > summary.get("Vecchio",0):
         st.success("🎉 Il modello RapidPlan NUOVO è complessivamente migliore!")
     else:
