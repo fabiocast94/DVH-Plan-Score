@@ -38,20 +38,20 @@ def better_value(old, new, metric):
 # =============================
 # LOGO
 # =============================
-logo_path = Path("06_Humanitas.png")
-if logo_path.exists():
-    encoded_logo = base64.b64encode(logo_path.read_bytes()).decode()
-    st.markdown(
-        f"""
-        <div style="text-align: center; margin-bottom: 20px;">
-            <img src="data:image/png;base64,{encoded_logo}" 
-                 style="width: 400px; height: auto;">
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-else:
-    st.warning("⚠️ Logo 06_Humanitas non trovato.")
+#logo_path = Path("06_Humanitas.png")
+#if logo_path.exists():
+   # encoded_logo = base64.b64encode(logo_path.read_bytes()).decode()
+   # st.markdown(
+    #    f"""
+    #    <div style="text-align: center; margin-bottom: 20px;">
+    #        <img src="data:image/png;base64,{encoded_logo}" 
+    #             style="width: 400px; height: auto;">
+  #      </div>
+ #       """,
+ #       unsafe_allow_html=True
+#    )
+#else:
+#    st.warning("⚠️ Logo 06_Humanitas non trovato.")
 
 # ============================================================
 st.title("🔬 Analisi Multi-Struttura, Multi-Metrica e Monitor Units (MU)")
