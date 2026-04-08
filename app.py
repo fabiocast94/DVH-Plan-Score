@@ -35,27 +35,118 @@ def better_value(old, new, metric):
     else:
         return "Nuovo" if new > old else "Vecchio"
 
-# =============================
-# LOGO
-# =============================
-#logo_path = Path("06_Humanitas.png")
-#if logo_path.exists():
-   # encoded_logo = base64.b64encode(logo_path.read_bytes()).decode()
-   # st.markdown(
-    #    f"""
-    #    <div style="text-align: center; margin-bottom: 20px;">
-    #        <img src="data:image/png;base64,{encoded_logo}" 
-    #             style="width: 400px; height: auto;">
-  #      </div>
- #       """,
- #       unsafe_allow_html=True
-#    )
-#else:
-#    st.warning("⚠️ Logo 06_Humanitas non trovato.")
-
+# ============================================================
+# TITOLO
 # ============================================================
 st.title("🔬 Analisi Multi-Struttura, Multi-Metrica e Monitor Units (MU)")
 
+# ============================================================
+# SEZIONE ISTRUZIONI FORMATO FILE
+# ============================================================
+with st.expander("📋 Come preparare il file Excel / CSV — leggi prima di caricare", expanded=False):
+
+    st.markdown("""
+    ### Formato richiesto del file
+
+    Il file può essere in formato **`.xlsx`** (Excel) oppure **`.csv`** (con separatore `,`, `;` o `tab`).
+
+    ---
+
+    #### ✅ Colonne obbligatorie
+
+    | Nome colonna | Descrizione | Esempio |
+    |---|---|---|
+    | `patientID` (o qualsiasi colonna con **"id"** nel nome) | Identificativo univoco del paziente | `PAZ001`, `P01` |
+    | `planID` (o qualsiasi colonna con **"plan"** nel nome) | Nome del piano di trattamento | vedi sotto |
+
+    > 💡 I nomi delle colonne non devono essere esatti: basta che contengano `id` o `plan` (case-insensitive).  
+    > Esempio: `Patient_ID`, `PlanName`, `PLAN_ID` vanno tutti bene.
+
+    ---
+
+    #### 🏷️ Valori della colonna Piano (`planID`)
+
+    La colonna del piano deve permettere di distinguere tra **piano vecchio** e **piano nuovo**:
+
+    | Tipo piano | Parole chiave riconosciute nel nome |
+    |---|---|
+    | **Vecchio** (riferimento) | `ct`, `old` |
+    | **Nuovo** (da confrontare) | `vnc`, `new` |
+
+    Esempi validi: `CT_plan`, `old_VMAT`, `VNC_plan`, `new_IMPT`
+
+    > ⚠️ Se il nome del piano non contiene nessuna di queste parole chiave, viene classificato come **"Unknown"** e **non verrà analizzato**.
+
+    ---
+
+    #### 📐 Colonne delle metriche dosimetriche
+
+    Le colonne delle strutture e metriche devono seguire **esattamente** questo formato:
+
+    ```
+    NomeStruttura(Metrica)
+    ```
+
+    **Esempi:**
+
+    | Colonna | Struttura | Metrica |
+    |---|---|---|
+    | `PTV(D95)` | PTV | D95 |
+    | `PTV(D2)` | PTV | D2 |
+    | `PTV(HI)` | PTV | HI |
+    | `Brainstem(Dmean)` | Brainstem | Dmean |
+    | `Parotid_L(Dmean)` | Parotid_L | Dmean |
+    | `SpinalCord(Dmax)` | SpinalCord | Dmax |
+    | `Lung_R(V20)` | Lung_R | V20 |
+
+    > ⚠️ Le parentesi `(` e `)` sono **obbligatorie**. Senza di esse la colonna viene ignorata.
+
+    ---
+
+    #### 📊 Metriche riconosciute e criterio di ottimizzazione
+
+    | Metrica | Criterio | Metrica | Criterio |
+    |---|---|---|---|
+    | `D95`, `D98` | ↑ più alto = meglio | `D2`, `D50`, `Dmax`, `Dmean` | ↓ più basso = meglio |
+    | `V95`, `V90` | ↑ più alto = meglio | `V107`, `V20`, `V10`, `V5` | ↓ più basso = meglio |
+    | `CI`, `CI95`, `PI95` | ↑ più alto = meglio | `HI` | ↓ più basso = meglio |
+    | `Mean`, `Max`, `Min` | ↓ più basso = meglio | `MU` | ↓ più basso = meglio |
+
+    > Le metriche non presenti in questa lista vengono comunque mostrate, ma il confronto Migliore/Peggiore usa il criterio **"lower"** di default.
+
+    ---
+
+    #### ➕ Colonna MU (opzionale)
+
+    Puoi aggiungere una colonna chiamata esattamente **`MU`** per includere l'analisi delle Monitor Units.  
+    Se assente, l'analisi MU viene semplicemente saltata senza errori.
+
+    ---
+
+    #### 🗂️ Struttura righe
+
+    Ogni paziente deve avere **due righe**: una per il piano vecchio e una per il piano nuovo.
+
+    | patientID | planID | PTV(D95) | PTV(D2) | Brainstem(Dmean) | MU |
+    |---|---|---|---|---|---|
+    | PAZ001 | CT_plan | 58.2 | 62.1 | 18.4 | 520 |
+    | PAZ001 | VNC_plan | 57.9 | 61.8 | 17.9 | 510 |
+    | PAZ002 | CT_plan | 59.1 | 63.0 | 20.1 | 545 |
+    | PAZ002 | VNC_plan | 58.8 | 62.5 | 19.5 | 530 |
+
+    ---
+
+    #### ❌ Errori comuni da evitare
+
+    - **Spazi extra** nei nomi delle colonne (es. `PTV( D95)` invece di `PTV(D95)`)
+    - **Piano classificato come "Unknown"** per un nome che non contiene `ct`, `old`, `vnc` o `new`
+    - **Una sola riga per paziente** invece di due (vecchio + nuovo)
+    - **Valori non numerici** nelle colonne metriche (es. testo, spazi, `N/A` come stringa)
+    """)
+
+# ============================================================
+# UPLOAD FILE
+# ============================================================
 uploaded_file = st.file_uploader("Carica file Excel o CSV", type=["xlsx", "csv"])
 
 def load_any_file(file):
@@ -90,7 +181,7 @@ if uploaded_file:
     # ============================================================
     has_MU = "MU" in df.columns
     if not has_MU:
-        st.warning("⚠️ Nessuna colonna 'MU' trovata. L’analisi MU sarà esclusa.")
+        st.warning("⚠️ Nessuna colonna 'MU' trovata. L'analisi MU sarà esclusa.")
 
     # ============================================================
     # IDENTIFICAZIONE STRUTTURE
@@ -118,7 +209,6 @@ if uploaded_file:
     # ============================================================
     def classify_plan(x):
         name = str(x).lower()
-        
         if "vnc" in name or "new" in name:
             return "Nuovo"
         elif "ct" in name or "old" in name:
@@ -127,6 +217,15 @@ if uploaded_file:
             return "Unknown"
 
     df["TipoPiano"] = df[col_plan].apply(classify_plan)
+
+    # Avviso se ci sono piani Unknown
+    unknown_plans = df[df["TipoPiano"] == "Unknown"][col_plan].unique()
+    if len(unknown_plans) > 0:
+        st.warning(
+            f"⚠️ I seguenti piani non sono stati riconosciuti come 'Vecchio' o 'Nuovo' "
+            f"e saranno esclusi dall'analisi: **{', '.join(map(str, unknown_plans))}**\n\n"
+            f"Il nome del piano deve contenere `ct` o `old` (vecchio) oppure `vnc` o `new` (nuovo)."
+        )
 
     # ============================================================
     # RISULTATI METRICHE STRUTTURE
@@ -141,10 +240,13 @@ if uploaded_file:
 
             for met, col in metrics.items():
 
-                v_old = temp[temp["TipoPiano"] == "Vecchio"][col].iloc[0] if not temp[temp["TipoPiano"]=="Vecchio"].empty else np.nan
-                v_new = temp[temp["TipoPiano"] == "Nuovo"][col].iloc[0] if not temp[temp["TipoPiano"]=="Nuovo"].empty else np.nan
+                rows_old = temp[temp["TipoPiano"] == "Vecchio"]
+                rows_new = temp[temp["TipoPiano"] == "Nuovo"]
 
-                diff_pct = ((v_new - v_old) / v_old * 100) if (v_old and not pd.isna(v_old)) else np.nan
+                v_old = rows_old[col].iloc[0] if not rows_old.empty else np.nan
+                v_new = rows_new[col].iloc[0] if not rows_new.empty else np.nan
+
+                diff_pct = ((v_new - v_old) / v_old * 100) if (not pd.isna(v_old) and v_old != 0) else np.nan
                 winner = better_value(v_old, v_new, met)
 
                 results.append({
