@@ -551,13 +551,25 @@ for struct in rf["Struttura"].unique():
     ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha="right")
     ax.set_title(f"Heatmap Δ% – {struct}")
     st.pyplot(fig)
+    plt.close(fig)
 
-    # Salviamo la figura come immagine per il PDF
+    # Versione anonimizzata per il PDF: sostituiamo gli ID con "Paz. 1", "Paz. 2", ...
+    hmap_anon = hmap.copy()
+    hmap_anon.index = [f"Paz. {i+1}" for i in range(len(hmap_anon))]
+
+    fig_pdf, ax_pdf = plt.subplots(
+        figsize=(max(6, len(hmap_anon.columns) * 1.5), max(3, len(hmap_anon.index) * 1.2))
+    )
+    sns.heatmap(hmap_anon, cmap="coolwarm", center=0, annot=True, fmt=".1f",
+                linewidths=0.5, cbar_kws={"label": "Δ% (Nuovo vs Vecchio)"}, ax=ax_pdf)
+    ax_pdf.set_xticklabels(ax_pdf.get_xticklabels(), rotation=45, ha="right")
+    ax_pdf.set_title(f"Heatmap Δ% – {struct}")
+
     img_buf = BytesIO()
-    fig.savefig(img_buf, format="png", bbox_inches="tight", dpi=130)
+    fig_pdf.savefig(img_buf, format="png", bbox_inches="tight", dpi=130)
     img_buf.seek(0)
     heatmap_figs.append((struct, img_buf))
-    plt.close(fig)
+    plt.close(fig_pdf)
 
 # ── Risultato finale ──────────────────────────────────────────────────────────
 st.subheader("🏁 Risultato Finale")
