@@ -316,9 +316,22 @@ def generate_pdf_report(results_df, ptv_stats, oar_stats, wilcox_df,
         story.append(Spacer(1, 0.2*cm))
         for struct_name, fig_buf in heatmap_figs:
             story.append(Paragraph(struct_name, pdf_styles["h2"]))
-            img = RLImage(fig_buf, width=W, height=W * 0.45)
+            # Proporzioni reali dell'immagine per evitare schiacciamento
+            from PIL import Image as PILImage
+            fig_buf.seek(0)
+            with PILImage.open(fig_buf) as pil_img:
+                img_w_px, img_h_px = pil_img.size
+            fig_buf.seek(0)
+            aspect = img_h_px / img_w_px
+            img_w  = min(W, 16*cm)
+            img_h  = img_w * aspect
+            max_h  = 18*cm
+            if img_h > max_h:
+                img_h = max_h
+                img_w = img_h / aspect
+            img = RLImage(fig_buf, width=img_w, height=img_h)
             story.append(img)
-            story.append(Spacer(1, 0.3*cm))
+            story.append(Spacer(1, 0.4*cm))
 
     # ── Note finali ───────────────────────────────────────────
     story.append(HRFlowable(width="100%", thickness=0.5, color=TEAL_LIGHT, spaceBefore=10, spaceAfter=6))
@@ -557,16 +570,32 @@ for struct in rf["Struttura"].unique():
     hmap_anon = hmap.copy()
     hmap_anon.index = [f"Paz. {i+1}" for i in range(len(hmap_anon))]
 
-    fig_pdf, ax_pdf = plt.subplots(
-        figsize=(max(6, len(hmap_anon.columns) * 1.5), max(3, len(hmap_anon.index) * 1.2))
+    n_cols_h = len(hmap_anon.columns)
+    n_rows_h = len(hmap_anon.index)
+    fig_w_h  = max(8, n_cols_h * 1.1)
+    fig_h_h  = max(4, n_rows_h * 0.6) + 2
+    annot_fs = max(9, min(13, int(200 / (n_cols_h * n_rows_h + 1))))
+
+    fig_pdf, ax_pdf = plt.subplots(figsize=(fig_w_h, fig_h_h))
+    fig_pdf.patch.set_facecolor("white")
+
+    sns.heatmap(
+        hmap_anon, cmap="coolwarm", center=0, annot=True, fmt=".1f",
+        annot_kws={"size": annot_fs, "weight": "bold"},
+        linewidths=1, linecolor="#dddddd",
+        cbar_kws={"label": "Δ% (Nuovo vs Vecchio)", "shrink": 0.8},
+        ax=ax_pdf
     )
-    sns.heatmap(hmap_anon, cmap="coolwarm", center=0, annot=True, fmt=".1f",
-                linewidths=0.5, cbar_kws={"label": "Δ% (Nuovo vs Vecchio)"}, ax=ax_pdf)
-    ax_pdf.set_xticklabels(ax_pdf.get_xticklabels(), rotation=45, ha="right")
-    ax_pdf.set_title(f"Heatmap Δ% – {struct}")
+    ax_pdf.set_title(f"Heatmap Δ% – {struct}", fontsize=14, fontweight="bold", pad=14)
+    ax_pdf.set_xlabel("Metrica", fontsize=11, labelpad=8)
+    ax_pdf.set_ylabel("Paziente", fontsize=11, labelpad=8)
+    ax_pdf.set_xticklabels(ax_pdf.get_xticklabels(), rotation=40, ha="right", fontsize=10)
+    ax_pdf.set_yticklabels(ax_pdf.get_yticklabels(), rotation=0, fontsize=10)
+    ax_pdf.tick_params(axis="both", which="both", length=0)
+    fig_pdf.tight_layout(pad=1.5)
 
     img_buf = BytesIO()
-    fig_pdf.savefig(img_buf, format="png", bbox_inches="tight", dpi=130)
+    fig_pdf.savefig(img_buf, format="png", bbox_inches="tight", dpi=200)
     img_buf.seek(0)
     heatmap_figs.append((struct, img_buf))
     plt.close(fig_pdf)
