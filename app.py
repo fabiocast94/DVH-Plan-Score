@@ -3,10 +3,21 @@ import pandas as pd
 import numpy as np
 from scipy.stats import wilcoxon
 from io import BytesIO
-import base64
-from pathlib import Path
+from datetime import date
 import seaborn as sns
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_JUSTIFY
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    HRFlowable, PageBreak, Image as RLImage, KeepTogether
+)
 
 # ============================================================
 # 1) CRITERI METRICHE
@@ -14,16 +25,18 @@ import matplotlib.pyplot as plt
 METRIC_CRITERIA = {
     "HI": "lower", "D95": "higher", "D98": "higher", "D2": "lower",
     "D50": "lower", "Dmax": "lower", "Dmean": "lower",
-    "V95": "higher","V90": "higher","V107": "lower",
-    "V20": "lower","V5": "lower","V10": "lower",
-    "CI": "higher","PI95":"higher","CI95":"higher",
-    "Mean":"lower","Max":"lower","Min":"lower",
-    "MU":"lower"
+    "V95": "higher", "V90": "higher", "V107": "lower",
+    "V20": "lower", "V5": "lower", "V10": "lower",
+    "CI": "higher", "PI95": "higher", "CI95": "higher",
+    "Mean": "lower", "Max": "lower", "Min": "lower",
+    "MU": "lower"
 }
 
 EQUIV_THRESHOLD = 0.01
 
+
 def better_value(old, new, metric):
+    """Restituisce quale piano è migliore per una data metrica."""
     if pd.isna(old) or pd.isna(new):
         return "N/A"
     crit = METRIC_CRITERIA.get(metric, "lower")
@@ -35,397 +48,570 @@ def better_value(old, new, metric):
     else:
         return "Nuovo" if new > old else "Vecchio"
 
-# ============================================================
-# TITOLO
-# ============================================================
-st.title("🔬 Analisi Multi-Struttura, Multi-Metrica e Monitor Units (MU)")
 
-# ============================================================
-# SEZIONE ISTRUZIONI FORMATO FILE
-# ============================================================
-with st.expander("📋 Come preparare il file Excel / CSV — leggi prima di caricare", expanded=False):
+def classify_plan(x):
+    """Classifica un nome piano come Vecchio / Nuovo / Unknown."""
+    name = str(x).lower()
+    if "vnc" in name or "new" in name:
+        return "Nuovo"
+    elif "ct" in name or "old" in name:
+        return "Vecchio"
+    return "Unknown"
 
-    st.markdown("""
-    ### Formato richiesto del file
-
-    Il file può essere in formato **`.xlsx`** (Excel) oppure **`.csv`** (con separatore `,`, `;` o `tab`).
-
-    ---
-
-    #### ✅ Colonne obbligatorie
-
-    | Nome colonna | Descrizione | Esempio |
-    |---|---|---|
-    | `patientID` (o qualsiasi colonna con **"id"** nel nome) | Identificativo univoco del paziente | `PAZ001`, `P01` |
-    | `planID` (o qualsiasi colonna con **"plan"** nel nome) | Nome del piano di trattamento | vedi sotto |
-
-    > 💡 I nomi delle colonne non devono essere esatti: basta che contengano `id` o `plan` (case-insensitive).  
-    > Esempio: `Patient_ID`, `PlanName`, `PLAN_ID` vanno tutti bene.
-
-    ---
-
-    #### 🏷️ Valori della colonna Piano (`planID`)
-
-    La colonna del piano deve permettere di distinguere tra **piano vecchio** e **piano nuovo**:
-
-    | Tipo piano | Parole chiave riconosciute nel nome |
-    |---|---|
-    | **Vecchio** (riferimento) | `ct`, `old` |
-    | **Nuovo** (da confrontare) | `vnc`, `new` |
-
-    Esempi validi: `CT_plan`, `old_VMAT`, `VNC_plan`, `new_IMPT`
-
-    > ⚠️ Se il nome del piano non contiene nessuna di queste parole chiave, viene classificato come **"Unknown"** e **non verrà analizzato**.
-
-    ---
-
-    #### 📐 Colonne delle metriche dosimetriche
-
-    Le colonne delle strutture e metriche devono seguire **esattamente** questo formato:
-
-    ```
-    NomeStruttura(Metrica)
-    ```
-
-    **Esempi:**
-
-    | Colonna | Struttura | Metrica |
-    |---|---|---|
-    | `PTV(D95)` | PTV | D95 |
-    | `PTV(D2)` | PTV | D2 |
-    | `PTV(HI)` | PTV | HI |
-    | `Brainstem(Dmean)` | Brainstem | Dmean |
-    | `Parotid_L(Dmean)` | Parotid_L | Dmean |
-    | `SpinalCord(Dmax)` | SpinalCord | Dmax |
-    | `Lung_R(V20)` | Lung_R | V20 |
-
-    > ⚠️ Le parentesi `(` e `)` sono **obbligatorie**. Senza di esse la colonna viene ignorata.
-
-    ---
-
-    #### 📊 Metriche riconosciute e criterio di ottimizzazione
-
-    | Metrica | Criterio | Metrica | Criterio |
-    |---|---|---|---|
-    | `D95`, `D98` | ↑ più alto = meglio | `D2`, `D50`, `Dmax`, `Dmean` | ↓ più basso = meglio |
-    | `V95`, `V90` | ↑ più alto = meglio | `V107`, `V20`, `V10`, `V5` | ↓ più basso = meglio |
-    | `CI`, `CI95`, `PI95` | ↑ più alto = meglio | `HI` | ↓ più basso = meglio |
-    | `Mean`, `Max`, `Min` | ↓ più basso = meglio | `MU` | ↓ più basso = meglio |
-
-    > Le metriche non presenti in questa lista vengono comunque mostrate, ma il confronto Migliore/Peggiore usa il criterio **"lower"** di default.
-
-    ---
-
-    #### ➕ Colonna MU (opzionale)
-
-    Puoi aggiungere una colonna chiamata esattamente **`MU`** per includere l'analisi delle Monitor Units.  
-    Se assente, l'analisi MU viene semplicemente saltata senza errori.
-
-    ---
-
-    #### 🗂️ Struttura righe
-
-    Ogni paziente deve avere **due righe**: una per il piano vecchio e una per il piano nuovo.
-
-    | patientID | planID | PTV(D95) | PTV(D2) | Brainstem(Dmean) | MU |
-    |---|---|---|---|---|---|
-    | PAZ001 | CT_plan | 58.2 | 62.1 | 18.4 | 520 |
-    | PAZ001 | VNC_plan | 57.9 | 61.8 | 17.9 | 510 |
-    | PAZ002 | CT_plan | 59.1 | 63.0 | 20.1 | 545 |
-    | PAZ002 | VNC_plan | 58.8 | 62.5 | 19.5 | 530 |
-
-    ---
-
-    #### ❌ Errori comuni da evitare
-
-    - **Spazi extra** nei nomi delle colonne (es. `PTV( D95)` invece di `PTV(D95)`)
-    - **Piano classificato come "Unknown"** per un nome che non contiene `ct`, `old`, `vnc` o `new`
-    - **Una sola riga per paziente** invece di due (vecchio + nuovo)
-    - **Valori non numerici** nelle colonne metriche (es. testo, spazi, `N/A` come stringa)
-    """)
-
-# ============================================================
-# UPLOAD FILE
-# ============================================================
-uploaded_file = st.file_uploader("Carica file Excel o CSV", type=["xlsx", "csv"])
 
 def load_any_file(file):
+    """Carica Excel o CSV con rilevamento automatico del separatore."""
     name = file.name.lower()
     if name.endswith(".csv"):
         try:
             sample = file.read(2048).decode("utf-8", errors="ignore")
             file.seek(0)
-            sep = "," if sample.count(",") >= sample.count(";") else ";"
-            if "\t" in sample: sep = "\t"
-            try:
-                return pd.read_csv(file, sep=sep, encoding="utf-8")
-            except:
-                file.seek(0)
-                return pd.read_csv(file, sep=sep, encoding="ISO-8859-1")
+            sep = "\t" if "\t" in sample else ("," if sample.count(",") >= sample.count(";") else ";")
+            for enc in ("utf-8", "ISO-8859-1"):
+                try:
+                    file.seek(0)
+                    return pd.read_csv(file, sep=sep, encoding=enc)
+                except UnicodeDecodeError:
+                    continue
         except Exception as e:
             st.error(f"Errore CSV: {e}")
             return None
-    return pd.read_excel(file)
+    try:
+        return pd.read_excel(file)
+    except Exception as e:
+        st.error(f"Errore Excel: {e}")
+        return None
 
-# ======== LETTURA ============
-if uploaded_file:
 
-    df = load_any_file(uploaded_file)
-    if df is None:
-        st.stop()
+# ============================================================
+# PDF GENERATOR
+# ============================================================
+TEAL       = colors.HexColor("#1a7a7a")
+TEAL_LIGHT = colors.HexColor("#e8f5f5")
+ORANGE     = colors.HexColor("#e07b39")
+GRAY_DARK  = colors.HexColor("#2d2d2d")
+GRAY_MID   = colors.HexColor("#888888")
+GRAY_LIGHT = colors.HexColor("#f5f5f5")
+RED_SOFT   = colors.HexColor("#c0392b")
+GREEN_SOFT = colors.HexColor("#27ae60")
 
-    df.columns = df.columns.str.strip()
 
-    # ============================================================
-    # CHECK MU
-    # ============================================================
-    has_MU = "MU" in df.columns
-    if not has_MU:
-        st.warning("⚠️ Nessuna colonna 'MU' trovata. L'analisi MU sarà esclusa.")
+def _pdf_styles():
+    s = getSampleStyleSheet()
+    base = dict(fontName="Helvetica", textColor=GRAY_DARK)
+    return {
+        "title":    ParagraphStyle("T",  fontSize=20, textColor=TEAL,    alignment=TA_CENTER, spaceAfter=4,  leading=24, **{k:v for k,v in base.items() if k!='textColor'}),
+        "subtitle": ParagraphStyle("ST", fontSize=10, textColor=GRAY_MID, alignment=TA_CENTER, spaceAfter=2, leading=13, **{k:v for k,v in base.items() if k!='textColor'}),
+        "h1":       ParagraphStyle("H1", fontSize=13, textColor=TEAL,    spaceBefore=14, spaceAfter=5, leading=16, fontName="Helvetica-Bold"),
+        "h2":       ParagraphStyle("H2", fontSize=10, textColor=ORANGE,  spaceBefore=8,  spaceAfter=3, leading=13, fontName="Helvetica-Bold"),
+        "body":     ParagraphStyle("B",  fontSize=9,  textColor=GRAY_DARK, leading=13, alignment=TA_JUSTIFY, spaceAfter=3),
+        "cell":     ParagraphStyle("C",  fontSize=8,  textColor=GRAY_DARK, leading=10),
+        "cell_hdr": ParagraphStyle("CH", fontSize=8,  textColor=colors.white, leading=10, fontName="Helvetica-Bold"),
+        "note":     ParagraphStyle("N",  fontSize=8,  textColor=GRAY_MID,  leading=11, leftIndent=10),
+        "verdict_good": ParagraphStyle("VG", fontSize=13, textColor=GREEN_SOFT, alignment=TA_CENTER, fontName="Helvetica-Bold", leading=18),
+        "verdict_bad":  ParagraphStyle("VB", fontSize=13, textColor=RED_SOFT,   alignment=TA_CENTER, fontName="Helvetica-Bold", leading=18),
+    }
 
-    # ============================================================
-    # IDENTIFICAZIONE STRUTTURE
-    # ============================================================
-    structures = {}
-    for col in df.columns:
-        if "(" in col and ")" in col:
-            struct = col.split("(")[0].strip()
-            metric = col.split("(")[1].split(")")[0].strip()
-            structures.setdefault(struct, {})[metric] = col
 
-    st.write("Strutture trovate:", list(structures.keys()))
+def _make_table(rows, col_widths, st_styles):
+    """Crea una Table ReportLab con stile zebra."""
+    base_style = [
+        ("BACKGROUND",    (0,0), (-1,0),  TEAL),
+        ("ROWBACKGROUNDS",(0,1), (-1,-1), [GRAY_LIGHT, colors.white]),
+        ("GRID",          (0,0), (-1,-1), 0.3, colors.HexColor("#cccccc")),
+        ("LEFTPADDING",   (0,0), (-1,-1), 5),
+        ("RIGHTPADDING",  (0,0), (-1,-1), 5),
+        ("TOPPADDING",    (0,0), (-1,-1), 3),
+        ("BOTTOMPADDING", (0,0), (-1,-1), 3),
+        ("VALIGN",        (0,0), (-1,-1), "MIDDLE"),
+    ] + st_styles
+    return Table(rows, colWidths=col_widths, style=TableStyle(base_style), repeatRows=1)
 
-    # ============================================================
-    # COLONNE ID E PLAN
-    # ============================================================
-    plan_cols = [c for c in df.columns if "plan" in c.lower()]
-    col_plan = plan_cols[0] if plan_cols else "planID"
 
-    id_cols = [c for c in df.columns if "id" in c.lower()]
-    col_id = id_cols[0] if id_cols else "patientID"
+def generate_pdf_report(results_df, ptv_stats, oar_stats, wilcox_df,
+                        summary, has_MU, mu_stats, heatmap_figs):
+    """Genera il PDF e lo restituisce come BytesIO."""
+    buf = BytesIO()
+    pdf_styles = _pdf_styles()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=2.2*cm, rightMargin=2.2*cm,
+        topMargin=2.2*cm, bottomMargin=2.2*cm
+    )
 
-    # ============================================================
-    # CLASSIFICAZIONE PIANI (CT / VNC / OLD / NEW)
-    # ============================================================
-    def classify_plan(x):
-        name = str(x).lower()
-        if "vnc" in name or "new" in name:
-            return "Nuovo"
-        elif "ct" in name or "old" in name:
-            return "Vecchio"
-        else:
-            return "Unknown"
+    W = A4[0] - 4.4*cm  # larghezza utile
+    story = []
 
-    df["TipoPiano"] = df[col_plan].apply(classify_plan)
+    # ── Intestazione ──────────────────────────────────────────
+    story.append(Paragraph("Report Confronto Piani di Radioterapia", pdf_styles["title"]))
+    story.append(Paragraph(f"Generato il {date.today().strftime('%d/%m/%Y')} · Analisi multi-struttura e multi-metrica", pdf_styles["subtitle"]))
+    story.append(HRFlowable(width="100%", thickness=1, color=TEAL, spaceAfter=10))
+    story.append(Spacer(1, 0.2*cm))
 
-    # Avviso se ci sono piani Unknown
-    unknown_plans = df[df["TipoPiano"] == "Unknown"][col_plan].unique()
-    if len(unknown_plans) > 0:
-        st.warning(
-            f"⚠️ I seguenti piani non sono stati riconosciuti come 'Vecchio' o 'Nuovo' "
-            f"e saranno esclusi dall'analisi: **{', '.join(map(str, unknown_plans))}**\n\n"
-            f"Il nome del piano deve contenere `ct` o `old` (vecchio) oppure `vnc` o `new` (nuovo)."
-        )
+    # ── 1. Sommario esecutivo ─────────────────────────────────
+    story.append(Paragraph("1. Sommario Esecutivo", pdf_styles["h1"]))
 
-    # ============================================================
-    # RISULTATI METRICHE STRUTTURE
-    # ============================================================
-    results = []
+    n_paz   = results_df["ID"].nunique()
+    n_struct= results_df["Struttura"].nunique()
+    n_met   = results_df["Metrica"].nunique()
 
-    for id_val in df[col_id].unique():
+    c_nuovo  = summary.get("Nuovo", 0)
+    c_vecchio= summary.get("Vecchio", 0)
+    c_equiv  = summary.get("Equivalente", 0)
+    c_tot    = c_nuovo + c_vecchio + c_equiv
 
-        temp = df[df[col_id] == id_val]
+    pct_n = c_nuovo  / c_tot * 100 if c_tot else 0
+    pct_v = c_vecchio/ c_tot * 100 if c_tot else 0
+    pct_e = c_equiv  / c_tot * 100 if c_tot else 0
 
+    story.append(Paragraph(
+        f"L'analisi ha coinvolto <b>{n_paz} pazienti</b>, "
+        f"<b>{n_struct} strutture</b> e <b>{n_met} metriche</b>, "
+        f"per un totale di <b>{c_tot} confronti</b>.",
+        pdf_styles["body"]
+    ))
+    story.append(Spacer(1, 0.2*cm))
+
+    # Tabella conteggi
+    cnt_data = [
+        [Paragraph(h, pdf_styles["cell_hdr"]) for h in ["Piano", "Confronti vinti", "% sul totale"]],
+        [Paragraph("Nuovo",      pdf_styles["cell"]), Paragraph(str(c_nuovo),  pdf_styles["cell"]), Paragraph(f"{pct_n:.1f}%", pdf_styles["cell"])],
+        [Paragraph("Vecchio",    pdf_styles["cell"]), Paragraph(str(c_vecchio),pdf_styles["cell"]), Paragraph(f"{pct_v:.1f}%", pdf_styles["cell"])],
+        [Paragraph("Equivalente",pdf_styles["cell"]), Paragraph(str(c_equiv),  pdf_styles["cell"]), Paragraph(f"{pct_e:.1f}%", pdf_styles["cell"])],
+    ]
+    story.append(_make_table(cnt_data, [W*0.4, W*0.3, W*0.3], []))
+    story.append(Spacer(1, 0.3*cm))
+
+    # Verdetto
+    if c_nuovo > c_vecchio:
+        verdict_txt = "VERDETTO: Il piano NUOVO è complessivamente superiore"
+        story.append(Paragraph(verdict_txt, pdf_styles["verdict_good"]))
+    elif c_vecchio > c_nuovo:
+        verdict_txt = "VERDETTO: Il piano VECCHIO risulta complessivamente migliore"
+        story.append(Paragraph(verdict_txt, pdf_styles["verdict_bad"]))
+    else:
+        story.append(Paragraph("VERDETTO: I due piani risultano equivalenti", pdf_styles["h2"]))
+
+    story.append(Spacer(1, 0.4*cm))
+
+    # ── 2. Statistiche PTV ───────────────────────────────────
+    story.append(Paragraph("2. Copertura del Bersaglio (PTV)", pdf_styles["h1"]))
+    story.append(Paragraph(
+        "La tabella seguente riassume media ± DS delle principali metriche dosimetriche "
+        "sul volume bersaglio (PTV) per i due piani.",
+        pdf_styles["body"]
+    ))
+    story.append(Spacer(1, 0.15*cm))
+
+    if not ptv_stats.empty:
+        hdr = [Paragraph(h, pdf_styles["cell_hdr"]) for h in
+               ["Struttura", "Metrica", "Vecchio (media±DS)", "Nuovo (media±DS)"]]
+        ptv_rows = [hdr]
+        for _, r in ptv_stats.iterrows():
+            old_s = f"{r['Media_Vecchio']:.2f} ± {r['DevStd_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) else "N/A"
+            new_s = f"{r['Media_Nuovo']:.2f} ± {r['DevStd_Nuovo']:.2f}"   if not pd.isna(r['Media_Nuovo'])   else "N/A"
+            ptv_rows.append([
+                Paragraph(str(r["Struttura"]), pdf_styles["cell"]),
+                Paragraph(str(r["Metrica"]),   pdf_styles["cell"]),
+                Paragraph(old_s, pdf_styles["cell"]),
+                Paragraph(new_s, pdf_styles["cell"]),
+            ])
+        story.append(_make_table(ptv_rows, [W*0.25, W*0.15, W*0.3, W*0.3], []))
+    else:
+        story.append(Paragraph("Nessun dato PTV disponibile.", pdf_styles["note"]))
+
+    story.append(Spacer(1, 0.4*cm))
+
+    # ── 3. Statistiche OAR ───────────────────────────────────
+    story.append(Paragraph("3. Organi a Rischio (OAR)", pdf_styles["h1"]))
+    story.append(Paragraph(
+        "Valori medi delle dosi agli organi a rischio. Un valore inferiore indica "
+        "generalmente una migliore protezione dell'organo (per le metriche di tipo Dmean, Dmax, Vxx).",
+        pdf_styles["body"]
+    ))
+    story.append(Spacer(1, 0.15*cm))
+
+    if not oar_stats.empty:
+        hdr = [Paragraph(h, pdf_styles["cell_hdr"]) for h in
+               ["Struttura", "Metrica", "Vecchio (media±DS)", "Nuovo (media±DS)"]]
+        oar_rows = [hdr]
+        for _, r in oar_stats.iterrows():
+            old_s = f"{r['Media_Vecchio']:.2f} ± {r['DevStd_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) else "N/A"
+            new_s = f"{r['Media_Nuovo']:.2f} ± {r['DevStd_Nuovo']:.2f}"    if not pd.isna(r['Media_Nuovo'])   else "N/A"
+            oar_rows.append([
+                Paragraph(str(r["Struttura"]), pdf_styles["cell"]),
+                Paragraph(str(r["Metrica"]),   pdf_styles["cell"]),
+                Paragraph(old_s, pdf_styles["cell"]),
+                Paragraph(new_s, pdf_styles["cell"]),
+            ])
+        story.append(_make_table(oar_rows, [W*0.25, W*0.15, W*0.3, W*0.3], []))
+    else:
+        story.append(Paragraph("Nessun dato OAR disponibile.", pdf_styles["note"]))
+
+    story.append(Spacer(1, 0.4*cm))
+
+    # ── 4. Analisi Wilcoxon ──────────────────────────────────
+    story.append(Paragraph("4. Significatività Statistica (Test di Wilcoxon)", pdf_styles["h1"]))
+    story.append(Paragraph(
+        "Il test di Wilcoxon paired signed-rank verifica se le differenze tra i piani "
+        "sono statisticamente significative (soglia p&lt;0.05). Sono riportati solo i "
+        "confronti con almeno 2 osservazioni valide.",
+        pdf_styles["body"]
+    ))
+    story.append(Spacer(1, 0.15*cm))
+
+    sig_df = wilcox_df.dropna(subset=["p-value"])
+    if not sig_df.empty:
+        hdr = [Paragraph(h, pdf_styles["cell_hdr"]) for h in
+               ["Struttura", "Metrica", "p-value", "Significativo"]]
+        w_rows = [hdr]
+        extra_style = []
+        for i, (_, r) in enumerate(sig_df.iterrows(), start=1):
+            sig_txt = "SI  (p<0.05)" if r["Significativo"] else "no"
+            sig_col = GREEN_SOFT if r["Significativo"] else GRAY_MID
+            w_rows.append([
+                Paragraph(str(r["Struttura"]), pdf_styles["cell"]),
+                Paragraph(str(r["Metrica"]),   pdf_styles["cell"]),
+                Paragraph(f"{r['p-value']:.4f}", pdf_styles["cell"]),
+                Paragraph(sig_txt, ParagraphStyle("sc", fontSize=8, textColor=sig_col, leading=10, fontName="Helvetica-Bold")),
+            ])
+        story.append(_make_table(w_rows, [W*0.3, W*0.2, W*0.2, W*0.3], extra_style))
+    else:
+        story.append(Paragraph("Nessun risultato Wilcoxon disponibile.", pdf_styles["note"]))
+
+    story.append(Spacer(1, 0.4*cm))
+
+    # ── 5. Monitor Units ─────────────────────────────────────
+    if has_MU and mu_stats is not None:
+        story.append(Paragraph("5. Monitor Units (MU)", pdf_styles["h1"]))
+        story.append(Paragraph(
+            "Le Monitor Units rappresentano il carico tecnico della macchina. "
+            "Un valore inferiore è generalmente preferibile in termini di efficienza del trattamento.",
+            pdf_styles["body"]
+        ))
+        story.append(Spacer(1, 0.15*cm))
+        hdr = [Paragraph(h, pdf_styles["cell_hdr"]) for h in
+               ["Piano", "Media MU", "Dev. Std.", "Min", "Max"]]
+        mu_rows = [hdr]
+        for _, r in mu_stats.iterrows():
+            mu_rows.append([Paragraph(str(v), pdf_styles["cell"]) for v in [
+                r["TipoPiano"],
+                f"{r['mean']:.1f}",
+                f"{r['std']:.1f}",
+                f"{r['min']:.1f}",
+                f"{r['max']:.1f}",
+            ]])
+        story.append(_make_table(mu_rows, [W*0.2, W*0.2, W*0.2, W*0.2, W*0.2], []))
+        story.append(Spacer(1, 0.4*cm))
+
+    # ── 6. Heatmap ───────────────────────────────────────────
+    if heatmap_figs:
+        story.append(PageBreak())
+        story.append(Paragraph("6. Heatmap delle Variazioni (Delta %)", pdf_styles["h1"]))
+        story.append(Paragraph(
+            "Le heatmap mostrano la variazione percentuale (Nuovo vs Vecchio) per ogni "
+            "paziente e metrica. Colori caldi (rosso) indicano aumento, freddi (blu) riduzione.",
+            pdf_styles["body"]
+        ))
+        story.append(Spacer(1, 0.2*cm))
+        for struct_name, fig_buf in heatmap_figs:
+            story.append(Paragraph(struct_name, pdf_styles["h2"]))
+            img = RLImage(fig_buf, width=W, height=W * 0.45)
+            story.append(img)
+            story.append(Spacer(1, 0.3*cm))
+
+    # ── Note finali ───────────────────────────────────────────
+    story.append(HRFlowable(width="100%", thickness=0.5, color=TEAL_LIGHT, spaceBefore=10, spaceAfter=6))
+    story.append(Paragraph(
+        "Report generato automaticamente dall'applicazione di analisi piani RT. "
+        "I risultati devono essere interpretati dal clinico in contesto con i vincoli "
+        "dosimetrici del protocollo specifico.",
+        pdf_styles["note"]
+    ))
+
+    doc.build(story)
+    buf.seek(0)
+    return buf
+
+
+# ============================================================
+# STREAMLIT APP
+# ============================================================
+st.set_page_config(page_title="Analisi Piani RT", page_icon="🔬", layout="wide")
+st.title("🔬 Analisi Multi-Struttura, Multi-Metrica e Monitor Units (MU)")
+
+# ── Istruzioni ────────────────────────────────────────────────────────────────
+with st.expander("📋 Come preparare il file Excel / CSV — leggi prima di caricare", expanded=False):
+    st.markdown("""
+### Formato richiesto del file
+
+Il file può essere `.xlsx` (Excel) oppure `.csv` (con separatore `,`, `;` o `tab`).
+
+#### ✅ Colonne obbligatorie
+
+| Nome colonna | Descrizione | Esempio |
+|---|---|---|
+| `patientID` (o qualsiasi colonna con **"id"** nel nome) | Identificativo paziente | `PAZ001` |
+| `planID` (o qualsiasi colonna con **"plan"** nel nome) | Nome del piano | vedi sotto |
+
+#### 🏷️ Valori della colonna Piano
+
+| Tipo piano | Parole chiave nel nome |
+|---|---|
+| **Vecchio** | `ct`, `old` |
+| **Nuovo** | `vnc`, `new` |
+
+#### 📐 Colonne metriche: formato `NomeStruttura(Metrica)`
+
+Esempi: `PTV(D95)`, `Brainstem(Dmean)`, `Lung_R(V20)`
+
+#### 🗂️ Struttura righe: due righe per paziente (vecchio + nuovo)
+
+| patientID | planID | PTV(D95) | Brainstem(Dmean) | MU |
+|---|---|---|---|---|
+| PAZ001 | CT_plan | 58.2 | 18.4 | 520 |
+| PAZ001 | VNC_plan | 57.9 | 17.9 | 510 |
+    """)
+
+# ── Upload ────────────────────────────────────────────────────────────────────
+uploaded_file = st.file_uploader("Carica file Excel o CSV", type=["xlsx", "csv"])
+
+if not uploaded_file:
+    st.info("⬆️ Carica un file per iniziare l'analisi.")
+    st.stop()
+
+# ── Caricamento dati ──────────────────────────────────────────────────────────
+df = load_any_file(uploaded_file)
+if df is None:
+    st.stop()
+
+df.columns = df.columns.str.strip()
+
+# ── Colonne ID e Piano ────────────────────────────────────────────────────────
+col_plan = next((c for c in df.columns if "plan" in c.lower()), "planID")
+col_id   = next((c for c in df.columns if "id"   in c.lower()), "patientID")
+
+# ── Classificazione piani ─────────────────────────────────────────────────────
+df["TipoPiano"] = df[col_plan].apply(classify_plan)
+
+unknown_plans = df[df["TipoPiano"] == "Unknown"][col_plan].unique()
+if len(unknown_plans):
+    st.warning(
+        f"⚠️ Piani non riconosciuti (esclusi): **{', '.join(map(str, unknown_plans))}**. "
+        "Il nome deve contenere `ct`/`old` (vecchio) o `vnc`/`new` (nuovo)."
+    )
+
+# ── Strutture e metriche ──────────────────────────────────────────────────────
+structures = {}
+for col in df.columns:
+    if "(" in col and ")" in col:
+        struct = col.split("(")[0].strip()
+        metric = col.split("(")[1].split(")")[0].strip()
+        structures.setdefault(struct, {})[metric] = col
+
+has_MU = "MU" in df.columns
+if not has_MU:
+    st.warning("⚠️ Nessuna colonna 'MU' trovata. L'analisi MU sarà esclusa.")
+
+with st.expander("Strutture rilevate nel file"):
+    st.write(list(structures.keys()))
+
+# ── Calcolo risultati ─────────────────────────────────────────────────────────
+@st.cache_data
+def compute_results(df_hash, structures, col_id):
+    """Calcola tutti i risultati (cachato per evitare ricalcoli a ogni interazione)."""
+    rows = []
+    for id_val in df_hash[col_id].unique():
+        temp = df_hash[df_hash[col_id] == id_val]
         for struct, metrics in structures.items():
-
             for met, col in metrics.items():
-
                 rows_old = temp[temp["TipoPiano"] == "Vecchio"]
                 rows_new = temp[temp["TipoPiano"] == "Nuovo"]
-
                 v_old = rows_old[col].iloc[0] if not rows_old.empty else np.nan
                 v_new = rows_new[col].iloc[0] if not rows_new.empty else np.nan
-
                 diff_pct = ((v_new - v_old) / v_old * 100) if (not pd.isna(v_old) and v_old != 0) else np.nan
-                winner = better_value(v_old, v_new, met)
-
-                results.append({
-                    "ID": id_val,
-                    "Struttura": struct,
-                    "Metrica": met,
-                    "Valore Vecchio": v_old,
-                    "Valore Nuovo": v_new,
-                    "Δ %": diff_pct,
-                    "Migliore": winner
+                rows.append({
+                    "ID": id_val, "Struttura": struct, "Metrica": met,
+                    "Valore Vecchio": v_old, "Valore Nuovo": v_new,
+                    "Δ %": diff_pct, "Migliore": better_value(v_old, v_new, met)
                 })
+    res = pd.DataFrame(rows)
+    res["Struttura_upper"] = res["Struttura"].str.upper()
+    return res
 
-    results_df = pd.DataFrame(results)
-    results_df["Struttura_upper"] = results_df["Struttura"].str.upper()
+# Usiamo una stringa come chiave di cache
+df_filtered = df[df["TipoPiano"] != "Unknown"].copy()
+results_df = compute_results(df_filtered, structures, col_id)
 
-    # ============================================================
-    # SIDEBAR FILTRI
-    # ============================================================
-    st.sidebar.header("🔍 Filtri")
+# ── Sidebar filtri ────────────────────────────────────────────────────────────
+st.sidebar.header("🔍 Filtri")
+structs_sel = st.sidebar.multiselect("Strutture", sorted(results_df["Struttura"].unique()))
+metrics_sel = st.sidebar.multiselect("Metriche",  sorted(results_df["Metrica"].unique()))
 
-    structs_sel_upper = [s.upper() for s in st.sidebar.multiselect(
-        "Seleziona strutture",
-        results_df["Struttura"].unique()
-    )]
+rf = results_df.copy()
+if structs_sel:
+    rf = rf[rf["Struttura"].isin(structs_sel)]
+if metrics_sel:
+    rf = rf[rf["Metrica"].isin(metrics_sel)]
 
-    metrics_sel = st.sidebar.multiselect(
-        "Seleziona metriche",
-        results_df["Metrica"].unique()
-    )
+# ── Split PTV / OAR ───────────────────────────────────────────────────────────
+PTV_df = rf[rf["Struttura_upper"].str.contains("PTV")]
+OAR_df = rf[~rf["Struttura_upper"].str.contains("PTV")]
 
-    results_filtered = results_df.copy()
-
-    if structs_sel_upper:
-        results_filtered = results_filtered[results_filtered["Struttura_upper"].isin(structs_sel_upper)]
-
-    if metrics_sel:
-        results_filtered = results_filtered[results_filtered["Metrica"].isin(metrics_sel)]
-
-    # ============================================================
-    # PTV / OAR
-    # ============================================================
-    PTV_df = results_filtered[results_filtered["Struttura_upper"].str.contains("PTV")]
-    OAR_df = results_filtered[~results_filtered["Struttura_upper"].str.contains("PTV")]
-
+# ── Tabelle risultati ─────────────────────────────────────────────────────────
+col1, col2 = st.columns(2)
+with col1:
     st.subheader("📊 Risultati PTV")
-    st.dataframe(PTV_df)
-
+    st.dataframe(PTV_df, use_container_width=True)
+with col2:
     st.subheader("🫁 Risultati OAR")
-    st.dataframe(OAR_df)
+    st.dataframe(OAR_df, use_container_width=True)
 
-    # ============================================================
-    # STATISTICHE VALORI
-    # ============================================================
-    def summary_values(df_group):
-        return df_group.groupby(["Struttura", "Metrica"]).agg(
-            Media_Vecchio=('Valore Vecchio', 'mean'),
-            DevStd_Vecchio=('Valore Vecchio', 'std'),
-            Media_Nuovo=('Valore Nuovo', 'mean'),
-            DevStd_Nuovo=('Valore Nuovo', 'std')
-        ).reset_index()
+# ── Statistiche ───────────────────────────────────────────────────────────────
+def summary_values(df_group):
+    return df_group.groupby(["Struttura", "Metrica"]).agg(
+        Media_Vecchio=("Valore Vecchio", "mean"),
+        DevStd_Vecchio=("Valore Vecchio", "std"),
+        Media_Nuovo=("Valore Nuovo", "mean"),
+        DevStd_Nuovo=("Valore Nuovo", "std"),
+    ).reset_index()
 
-    PTV_stats = summary_values(PTV_df)
-    OAR_stats = summary_values(OAR_df)
+PTV_stats = summary_values(PTV_df)
+OAR_stats = summary_values(OAR_df)
 
-    st.subheader("📈 Statistiche VALORI PTV")
-    st.dataframe(PTV_stats)
+col3, col4 = st.columns(2)
+with col3:
+    st.subheader("📈 Statistiche PTV")
+    st.dataframe(PTV_stats, use_container_width=True)
+with col4:
+    st.subheader("📈 Statistiche OAR")
+    st.dataframe(OAR_stats, use_container_width=True)
 
-    st.subheader("📈 Statistiche VALORI OAR")
-    st.dataframe(OAR_stats)
-
-    # ============================================================
-    # WILCOXON
-    # ============================================================
-    wilcox = []
-
-    for struct in results_filtered["Struttura"].unique():
-        for met in results_filtered["Metrica"].unique():
-
-            vals = results_filtered[
-                (results_filtered["Struttura"]==struct) &
-                (results_filtered["Metrica"]==met)
-            ]
-
-            if len(vals)<2:
-                continue
-
-            try:
-                stat,p = wilcoxon(vals["Valore Vecchio"], vals["Valore Nuovo"])
-            except:
-                stat,p = None,None
-
-            wilcox.append([struct, met, stat, p])
-
-    wilcox_df = pd.DataFrame(
-        wilcox,
-        columns=["Struttura","Metrica","Statistic","p-value"]
-    )
-
-    wilcox_df["Significativo"] = wilcox_df["p-value"] < 0.05
-
-    st.subheader("📊 Risultati Wilcoxon")
-    st.dataframe(wilcox_df)
-
-    # ============================================================
-    # HEATMAP
-    # ============================================================
-    st.subheader("🔥 Heatmap per ogni struttura")
-
-    for struct in results_filtered["Struttura"].unique():
-
-        df_struct = results_filtered[
-            results_filtered["Struttura"]==struct
-        ]
-
-        heatmap_data = df_struct.pivot_table(
-            index="ID",
-            columns="Metrica",
-            values="Δ %"
-        )
-
-        if heatmap_data.empty or heatmap_data.isna().all().all():
-            st.info(f"Nessun dato per la struttura {struct}")
+# ── Wilcoxon ─────────────────────────────────────────────────────────────────
+wilcox_rows = []
+for struct in rf["Struttura"].unique():
+    for met in rf["Metrica"].unique():
+        vals = rf[(rf["Struttura"] == struct) & (rf["Metrica"] == met)]
+        if len(vals) < 2:
             continue
+        try:
+            stat, p = wilcoxon(vals["Valore Vecchio"], vals["Valore Nuovo"])
+        except Exception:
+            stat, p = None, None
+        wilcox_rows.append([struct, met, stat, p])
 
-        fig,ax = plt.subplots(
-            figsize=(max(6,len(heatmap_data.columns)*1.5),
-                     max(3,len(heatmap_data.index)*1.2))
-        )
+wilcox_df = pd.DataFrame(wilcox_rows, columns=["Struttura", "Metrica", "Statistic", "p-value"])
+wilcox_df["Significativo"] = wilcox_df["p-value"] < 0.05
 
-        sns.heatmap(
-            heatmap_data,
-            cmap="coolwarm",
-            center=0,
-            annot=True,
-            fmt=".1f",
-            linewidths=0.5,
-            cbar_kws={"label":"Δ % (Nuovo vs Vecchio)"}
-        )
+st.subheader("📊 Test di Wilcoxon")
+st.dataframe(wilcox_df, use_container_width=True)
 
-        plt.xticks(rotation=45, ha='right')
-        plt.title(f"Heatmap Δ% – {struct}")
+# ── MU ────────────────────────────────────────────────────────────────────────
+mu_stats = None
+if has_MU:
+    st.subheader("⚡ Analisi Monitor Units (MU)")
+    mu_stats = (
+        df_filtered.groupby("TipoPiano")["MU"]
+        .agg(["mean", "std", "min", "max"])
+        .reset_index()
+    )
+    st.dataframe(mu_stats, use_container_width=True)
 
-        st.pyplot(fig)
+    mu_data = {
+        t: df_filtered[df_filtered["TipoPiano"] == t]["MU"].dropna().values
+        for t in ["Vecchio", "Nuovo"]
+    }
+    fig_mu, ax_mu = plt.subplots(figsize=(5, 3))
+    ax_mu.boxplot([mu_data["Vecchio"], mu_data["Nuovo"]],
+                  labels=["Vecchio", "Nuovo"], patch_artist=True,
+                  boxprops=dict(facecolor="#e8f5f5"),
+                  medianprops=dict(color="#1a7a7a", linewidth=2))
+    ax_mu.set_ylabel("MU")
+    ax_mu.set_title("Distribuzione Monitor Units")
+    st.pyplot(fig_mu)
+    plt.close(fig_mu)
 
-    # ============================================================
-    # DOWNLOAD EXCEL
-    # ============================================================
-    output = BytesIO()
+# ── Heatmap ───────────────────────────────────────────────────────────────────
+st.subheader("🔥 Heatmap per struttura")
 
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+heatmap_figs = []  # (nome_struttura, BytesIO)
 
-        PTV_df.to_excel(writer, "PTV", index=False)
-        OAR_df.to_excel(writer, "OAR", index=False)
-        wilcox_df.to_excel(writer, "Wilcoxon", index=False)
+for struct in rf["Struttura"].unique():
+    df_s = rf[rf["Struttura"] == struct]
+    hmap = df_s.pivot_table(index="ID", columns="Metrica", values="Δ %")
+    if hmap.empty or hmap.isna().all().all():
+        st.info(f"Nessun dato per {struct}")
+        continue
 
-        PTV_stats.to_excel(writer, "PTV_stats", index=False)
-        OAR_stats.to_excel(writer, "OAR_stats", index=False)
+    fig, ax = plt.subplots(
+        figsize=(max(6, len(hmap.columns) * 1.5), max(3, len(hmap.index) * 1.2))
+    )
+    sns.heatmap(hmap, cmap="coolwarm", center=0, annot=True, fmt=".1f",
+                linewidths=0.5, cbar_kws={"label": "Δ% (Nuovo vs Vecchio)"}, ax=ax)
+    ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha="right")
+    ax.set_title(f"Heatmap Δ% – {struct}")
+    st.pyplot(fig)
 
-        for ws in writer.book.worksheets:
-            ws.sheet_state = "visible"
+    # Salviamo la figura come immagine per il PDF
+    img_buf = BytesIO()
+    fig.savefig(img_buf, format="png", bbox_inches="tight", dpi=130)
+    img_buf.seek(0)
+    heatmap_figs.append((struct, img_buf))
+    plt.close(fig)
 
-    output.seek(0)
+# ── Risultato finale ──────────────────────────────────────────────────────────
+st.subheader("🏁 Risultato Finale")
 
-    st.download_button(
-        "⬇️ Scarica Excel completo",
-        output,
-        file_name="risultati_analisi.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+summary = rf["Migliore"].value_counts()
+st.write(summary)
+
+c_nuovo   = summary.get("Nuovo", 0)
+c_vecchio = summary.get("Vecchio", 0)
+
+if c_nuovo > c_vecchio:
+    st.success("🎉 Il piano NUOVO è complessivamente migliore!")
+elif c_vecchio > c_nuovo:
+    st.error("⚠️ Il piano VECCHIO risulta migliore su queste metriche.")
+else:
+    st.info("I due piani sono equivalenti.")
+
+# ── Download Excel ────────────────────────────────────────────────────────────
+st.subheader("⬇️ Download risultati")
+
+xlsx_buf = BytesIO()
+with pd.ExcelWriter(xlsx_buf, engine="openpyxl") as writer:
+    PTV_df.to_excel(writer, sheet_name="PTV",        index=False)
+    OAR_df.to_excel(writer, sheet_name="OAR",        index=False)
+    wilcox_df.to_excel(writer, sheet_name="Wilcoxon",index=False)
+    PTV_stats.to_excel(writer, sheet_name="PTV_stats",index=False)
+    OAR_stats.to_excel(writer, sheet_name="OAR_stats",index=False)
+    if has_MU and mu_stats is not None:
+        mu_stats.to_excel(writer, sheet_name="MU", index=False)
+xlsx_buf.seek(0)
+
+st.download_button(
+    "📥 Scarica Excel completo",
+    xlsx_buf,
+    file_name="risultati_analisi_RT.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
+
+# ── Download PDF ───────────────────────────────────────────────────────────────
+with st.spinner("Generazione PDF in corso..."):
+    pdf_buf = generate_pdf_report(
+        results_df=rf,
+        ptv_stats=PTV_stats,
+        oar_stats=OAR_stats,
+        wilcox_df=wilcox_df,
+        summary=summary,
+        has_MU=has_MU,
+        mu_stats=mu_stats,
+        heatmap_figs=heatmap_figs,
     )
 
-    # ============================================================
-    # RISULTATO FINALE
-    # ============================================================
-    st.subheader("🏁 RISULTATO FINALE")
-
-    summary = results_filtered["Migliore"].value_counts()
-    st.write(summary)
-
-    if summary.get("Nuovo",0) > summary.get("Vecchio",0):
-        st.success("🎉 Il modello RapidPlan NUOVO è complessivamente migliore!")
-    else:
-        st.error("⚠️ Il modello RapidPlan VECCHIO sembra migliore su queste metriche.")
+st.download_button(
+    "📄 Scarica Report PDF",
+    pdf_buf,
+    file_name="report_confronto_piani_RT.pdf",
+    mime="application/pdf"
+)
