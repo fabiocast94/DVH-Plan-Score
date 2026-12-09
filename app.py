@@ -40,7 +40,7 @@ def better_value(old, new, metric):
     if pd.isna(old) or pd.isna(new):
         return "N/A"
     crit = METRIC_CRITERIA.get(metric, "lower")
-    rel_diff = abs(new - old) / old if old != 0 else 0
+    rel_diff = abs(new - old) / abs(old) if old != 0 else 0
     if rel_diff < EQUIV_THRESHOLD:
         return "Equivalente"
     if crit == "lower":
@@ -81,6 +81,13 @@ def load_any_file(file):
     except Exception as e:
         st.error(f"Errore Excel: {e}")
         return None
+
+
+def to_numeric_series(s):
+    """Converte una serie in numerica gestendo la virgola decimale."""
+    if s.dtype == object:
+        s = s.astype(str).str.replace(",", ".", regex=False).str.strip()
+    return pd.to_numeric(s, errors="coerce")
 
 
 # ============================================================
@@ -208,8 +215,8 @@ def generate_pdf_report(results_df, ptv_stats, oar_stats, wilcox_df,
                ["Struttura", "Metrica", "Vecchio (media±DS)", "Nuovo (media±DS)"]]
         ptv_rows = [hdr]
         for _, r in ptv_stats.iterrows():
-            old_s = f"{r['Media_Vecchio']:.2f} ± {r['DevStd_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) else "N/A"
-            new_s = f"{r['Media_Nuovo']:.2f} ± {r['DevStd_Nuovo']:.2f}"   if not pd.isna(r['Media_Nuovo'])   else "N/A"
+            old_s = f"{r['Media_Vecchio']:.2f} ± {r['DevStd_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) and not pd.isna(r['DevStd_Vecchio']) else (f"{r['Media_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) else "N/A")
+            new_s = f"{r['Media_Nuovo']:.2f} ± {r['DevStd_Nuovo']:.2f}"   if not pd.isna(r['Media_Nuovo']) and not pd.isna(r['DevStd_Nuovo']) else (f"{r['Media_Nuovo']:.2f}" if not pd.isna(r['Media_Nuovo']) else "N/A")
             ptv_rows.append([
                 Paragraph(str(r["Struttura"]), pdf_styles["cell"]),
                 Paragraph(str(r["Metrica"]),   pdf_styles["cell"]),
@@ -236,8 +243,8 @@ def generate_pdf_report(results_df, ptv_stats, oar_stats, wilcox_df,
                ["Struttura", "Metrica", "Vecchio (media±DS)", "Nuovo (media±DS)"]]
         oar_rows = [hdr]
         for _, r in oar_stats.iterrows():
-            old_s = f"{r['Media_Vecchio']:.2f} ± {r['DevStd_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) else "N/A"
-            new_s = f"{r['Media_Nuovo']:.2f} ± {r['DevStd_Nuovo']:.2f}"    if not pd.isna(r['Media_Nuovo'])   else "N/A"
+            old_s = f"{r['Media_Vecchio']:.2f} ± {r['DevStd_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) and not pd.isna(r['DevStd_Vecchio']) else (f"{r['Media_Vecchio']:.2f}" if not pd.isna(r['Media_Vecchio']) else "N/A")
+            new_s = f"{r['Media_Nuovo']:.2f} ± {r['DevStd_Nuovo']:.2f}"    if not pd.isna(r['Media_Nuovo']) and not pd.isna(r['DevStd_Nuovo']) else (f"{r['Media_Nuovo']:.2f}" if not pd.isna(r['Media_Nuovo']) else "N/A")
             oar_rows.append([
                 Paragraph(str(r["Struttura"]), pdf_styles["cell"]),
                 Paragraph(str(r["Metrica"]),   pdf_styles["cell"]),
@@ -294,10 +301,11 @@ def generate_pdf_report(results_df, ptv_stats, oar_stats, wilcox_df,
                ["Piano", "Media MU", "Dev. Std.", "Min", "Max"]]
         mu_rows = [hdr]
         for _, r in mu_stats.iterrows():
+            std_s = f"{r['std']:.1f}" if not pd.isna(r["std"]) else "N/A"
             mu_rows.append([Paragraph(str(v), pdf_styles["cell"]) for v in [
                 r["TipoPiano"],
                 f"{r['mean']:.1f}",
-                f"{r['std']:.1f}",
+                std_s,
                 f"{r['min']:.1f}",
                 f"{r['max']:.1f}",
             ]])
@@ -398,11 +406,22 @@ df = load_any_file(uploaded_file)
 if df is None:
     st.stop()
 
-df.columns = df.columns.str.strip()
+df.columns = df.columns.astype(str).str.strip()
 
 # ── Colonne ID e Piano ────────────────────────────────────────────────────────
 col_plan = next((c for c in df.columns if "plan" in c.lower()), "planID")
-col_id   = next((c for c in df.columns if "id"   in c.lower()), "patientID")
+# FIX: escludiamo la colonna del piano (es. "planID" contiene "id")
+col_id = next(
+    (c for c in df.columns if "id" in c.lower() and c != col_plan),
+    "patientID"
+)
+
+if col_plan not in df.columns or col_id not in df.columns:
+    st.error(
+        f"Colonne non trovate. Servono una colonna piano (es. 'planID') e una colonna "
+        f"paziente (es. 'patientID'). Colonne presenti: {list(df.columns)}"
+    )
+    st.stop()
 
 # ── Classificazione piani ─────────────────────────────────────────────────────
 df["TipoPiano"] = df[col_plan].apply(classify_plan)
@@ -426,6 +445,13 @@ has_MU = "MU" in df.columns
 if not has_MU:
     st.warning("⚠️ Nessuna colonna 'MU' trovata. L'analisi MU sarà esclusa.")
 
+# FIX: conversione numerica di tutte le metriche e di MU (gestisce testo e virgola decimale)
+for _metrics in structures.values():
+    for _col in _metrics.values():
+        df[_col] = to_numeric_series(df[_col])
+if has_MU:
+    df["MU"] = to_numeric_series(df["MU"])
+
 with st.expander("Strutture rilevate nel file"):
     st.write(list(structures.keys()))
 
@@ -442,19 +468,25 @@ def compute_results(df_hash, structures, col_id):
                 rows_new = temp[temp["TipoPiano"] == "Nuovo"]
                 v_old = rows_old[col].iloc[0] if not rows_old.empty else np.nan
                 v_new = rows_new[col].iloc[0] if not rows_new.empty else np.nan
-                diff_pct = ((v_new - v_old) / v_old * 100) if (not pd.isna(v_old) and v_old != 0) else np.nan
+                diff_pct = ((v_new - v_old) / abs(v_old) * 100) if (not pd.isna(v_old) and not pd.isna(v_new) and v_old != 0) else np.nan
                 rows.append({
                     "ID": id_val, "Struttura": struct, "Metrica": met,
                     "Valore Vecchio": v_old, "Valore Nuovo": v_new,
                     "Δ %": diff_pct, "Migliore": better_value(v_old, v_new, met)
                 })
     res = pd.DataFrame(rows)
-    res["Struttura_upper"] = res["Struttura"].str.upper()
+    if res.empty:
+        res = pd.DataFrame(columns=["ID", "Struttura", "Metrica", "Valore Vecchio",
+                                    "Valore Nuovo", "Δ %", "Migliore"])
+    res["Struttura_upper"] = res["Struttura"].astype(str).str.upper()
     return res
 
-# Usiamo una stringa come chiave di cache
 df_filtered = df[df["TipoPiano"] != "Unknown"].copy()
 results_df = compute_results(df_filtered, structures, col_id)
+
+if results_df.empty:
+    st.error("Nessun dato da analizzare: controlla i nomi delle colonne e dei piani.")
+    st.stop()
 
 # ── Sidebar filtri ────────────────────────────────────────────────────────────
 st.sidebar.header("🔍 Filtri")
@@ -505,15 +537,18 @@ wilcox_rows = []
 for struct in rf["Struttura"].unique():
     for met in rf["Metrica"].unique():
         vals = rf[(rf["Struttura"] == struct) & (rf["Metrica"] == met)]
+        # FIX: escludiamo i NaN prima del test
+        vals = vals.dropna(subset=["Valore Vecchio", "Valore Nuovo"])
         if len(vals) < 2:
             continue
         try:
             stat, p = wilcoxon(vals["Valore Vecchio"], vals["Valore Nuovo"])
         except Exception:
-            stat, p = None, None
+            stat, p = np.nan, np.nan
         wilcox_rows.append([struct, met, stat, p])
 
 wilcox_df = pd.DataFrame(wilcox_rows, columns=["Struttura", "Metrica", "Statistic", "p-value"])
+wilcox_df["p-value"] = pd.to_numeric(wilcox_df["p-value"], errors="coerce")
 wilcox_df["Significativo"] = wilcox_df["p-value"] < 0.05
 
 st.subheader("📊 Test di Wilcoxon")
@@ -531,18 +566,29 @@ if has_MU:
     st.dataframe(mu_stats, use_container_width=True)
 
     mu_data = {
-        t: df_filtered[df_filtered["TipoPiano"] == t]["MU"].dropna().values
+        t: pd.to_numeric(
+            df_filtered[df_filtered["TipoPiano"] == t]["MU"], errors="coerce"
+        ).dropna().values
         for t in ["Vecchio", "Nuovo"]
     }
-    fig_mu, ax_mu = plt.subplots(figsize=(5, 3))
-    ax_mu.boxplot([mu_data["Vecchio"], mu_data["Nuovo"]],
-                  labels=["Vecchio", "Nuovo"], patch_artist=True,
-                  boxprops=dict(facecolor="#e8f5f5"),
-                  medianprops=dict(color="#1a7a7a", linewidth=2))
-    ax_mu.set_ylabel("MU")
-    ax_mu.set_title("Distribuzione Monitor Units")
-    st.pyplot(fig_mu)
-    plt.close(fig_mu)
+
+    # FIX: niente più `labels=` (rimosso nelle nuove versioni di Matplotlib)
+    if len(mu_data["Vecchio"]) > 0 and len(mu_data["Nuovo"]) > 0:
+        fig_mu, ax_mu = plt.subplots(figsize=(5, 3))
+        ax_mu.boxplot(
+            [mu_data["Vecchio"], mu_data["Nuovo"]],
+            patch_artist=True,
+            boxprops=dict(facecolor="#e8f5f5"),
+            medianprops=dict(color="#1a7a7a", linewidth=2),
+        )
+        ax_mu.set_xticks([1, 2])
+        ax_mu.set_xticklabels(["Vecchio", "Nuovo"])
+        ax_mu.set_ylabel("MU")
+        ax_mu.set_title("Distribuzione Monitor Units")
+        st.pyplot(fig_mu)
+        plt.close(fig_mu)
+    else:
+        st.info("Dati MU insufficienti per il boxplot.")
 
 # ── Heatmap ───────────────────────────────────────────────────────────────────
 st.subheader("🔥 Heatmap per struttura")
