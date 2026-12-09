@@ -555,40 +555,14 @@ st.subheader("📊 Test di Wilcoxon")
 st.dataframe(wilcox_df, use_container_width=True)
 
 # ── MU ────────────────────────────────────────────────────────────────────────
+# Le statistiche MU vengono calcolate solo per Excel e PDF (nessuna visualizzazione a video)
 mu_stats = None
 if has_MU:
-    st.subheader("⚡ Analisi Monitor Units (MU)")
     mu_stats = (
         df_filtered.groupby("TipoPiano")["MU"]
         .agg(["mean", "std", "min", "max"])
         .reset_index()
     )
-    st.dataframe(mu_stats, use_container_width=True)
-
-    mu_data = {
-        t: pd.to_numeric(
-            df_filtered[df_filtered["TipoPiano"] == t]["MU"], errors="coerce"
-        ).dropna().values
-        for t in ["Vecchio", "Nuovo"]
-    }
-
-    # FIX: niente più `labels=` (rimosso nelle nuove versioni di Matplotlib)
-    if len(mu_data["Vecchio"]) > 0 and len(mu_data["Nuovo"]) > 0:
-        fig_mu, ax_mu = plt.subplots(figsize=(5, 3))
-        ax_mu.boxplot(
-            [mu_data["Vecchio"], mu_data["Nuovo"]],
-            patch_artist=True,
-            boxprops=dict(facecolor="#e8f5f5"),
-            medianprops=dict(color="#1a7a7a", linewidth=2),
-        )
-        ax_mu.set_xticks([1, 2])
-        ax_mu.set_xticklabels(["Vecchio", "Nuovo"])
-        ax_mu.set_ylabel("MU")
-        ax_mu.set_title("Distribuzione Monitor Units")
-        st.pyplot(fig_mu)
-        plt.close(fig_mu)
-    else:
-        st.info("Dati MU insufficienti per il boxplot.")
 
 # ── Heatmap ───────────────────────────────────────────────────────────────────
 st.subheader("🔥 Heatmap per struttura")
