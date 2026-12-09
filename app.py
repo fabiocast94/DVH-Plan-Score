@@ -592,6 +592,7 @@ if has_MU:
 
 # ── Heatmap ───────────────────────────────────────────────────────────────────
 st.subheader("🔥 Heatmap per struttura")
+st.caption("Le heatmap non vengono mostrate a video per mantenere l'app leggera: sono incluse nel report PDF.")
 
 heatmap_figs = []  # (nome_struttura, BytesIO)
 
@@ -601,16 +602,6 @@ for struct in rf["Struttura"].unique():
     if hmap.empty or hmap.isna().all().all():
         st.info(f"Nessun dato per {struct}")
         continue
-
-    fig, ax = plt.subplots(
-        figsize=(max(6, len(hmap.columns) * 1.5), max(3, len(hmap.index) * 1.2))
-    )
-    sns.heatmap(hmap, cmap="coolwarm", center=0, annot=True, fmt=".1f",
-                linewidths=0.5, cbar_kws={"label": "Δ% (Nuovo vs Vecchio)"}, ax=ax)
-    ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha="right")
-    ax.set_title(f"Heatmap Δ% – {struct}")
-    st.pyplot(fig)
-    plt.close(fig)
 
     # Versione anonimizzata per il PDF: sostituiamo gli ID con "Paz. 1", "Paz. 2", ...
     hmap_anon = hmap.copy()
